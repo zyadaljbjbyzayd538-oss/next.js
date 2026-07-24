@@ -20,7 +20,7 @@ use crate::backend::{
     TurboTasksBackend,
     operation::{
         AggregationUpdateQueue, CleanupOldEdgesOperation, ExecuteContext, ExecuteContextImpl,
-        OutdatedEdge, TaskGuard,
+        TaskGuard, capture_all_outgoing_edges,
     },
     storage::{SpecificTaskDataCategory, TaskDataCategory},
     storage_schema::TaskStorageAccessors,
@@ -202,18 +202,35 @@ impl TurboTasksBackend {
                 }
                 stats.collected += 1;
 
-                // Capture all of this task's edges and hand them to the same `CleanupOldEdges`
-                // operation a re-executing task uses. Besides dropping each child's `parent_count`
-                // and scrubbing forward-dep reverse edges, this propagates the
-                // aggregation rebalance (removing this task from its children's
-                // `upper` sets) — without it, collected children would keep a
-                // dangling upper edge and never become collectible. The op opens
-                // `ctx.task(task_id)`, so it must run while `task_id` is still resident.
-                let mut old_edges: Vec<OutdatedEdge> = Vec::new();
-                old_edges.extend(task.iter_children().map(OutdatedEdge::Child));
-                old_edges.extend(
-                    task.iter_output_dependencies()
-                        .map(OutdatedEdge::OutputDependency),
+            // Capture all of this task's edges and hand them to the same `CleanupOldEdges`
+            // operation a re-executing task uses. Besides dropping each child's `parent_count` and
+            // scrubbing forward-dep reverse edges, this propagates the aggregation rebalance
+            // (removing this task from its children's `upper` sets) — without it, collected
+            // children would keep a dangling upper edge and never become collectible. The op opens
+            // `ctx.task(task_id)`, so it must run while `task_id` is still resident.
+            let old_edges = capture_all_outgoing_edges(&task);
+            drop(task);
+
+            stats.edges_deleted += old_edges.len();
+
+            CleanupOldEdgesOperation::run(
+                task_id,
+                old_edges,
+                AggregationUpdateQueue::new(),
+                &mut ctx,
+            );
+
+            // `CleanupOldEdges` recorded every child whose persistent `parent_count` reached 0.
+            // Re-check collectibility under each child's guard (count 0 alone isn't enough — it
+            // could be pinned, a root, or still hold aggregation edges) and spawn a job for the
+            // collectible ones. Each child reaches 0 exactly once, so there is no double-queueing.
+            // `Meta` suffices — `is_gc_collectible` reads only Meta fields — and a child that turns
+            // out collectible re-opens with `All` in its own `Collect` job (restore is cached), so
+            // fetching `All` here would only waste a Data restore on the non-collectible children.
+            for child in ctx.take_gc_parent_count_zeroed() {
+                debug_assert!(
+                    !child.is_transient(),
+                    "gc: a transient task should never have a persistent parent_count to zero"
                 );
                 old_edges.extend(
                     task.iter_cell_dependencies()
