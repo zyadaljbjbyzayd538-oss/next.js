@@ -164,7 +164,7 @@ describe('interception-dynamic-segment', () => {
      * Using createRouterAct WITHOUT allowErrorStatusCodes ensures that any 404
      * response will fail the test, preventing the bug where MPA navigation masks 404s.
      */
-    describe('Default.tsx injection validation (no 404s allowed)', () => {
+    describe('parallel route fallback validation (no 404s allowed)', () => {
       /**
        * Test Case: Dynamic segment interception route [username]/[id]
        * Validates that intercepted routes with dynamic segments don't return 404
@@ -265,8 +265,9 @@ describe('interception-dynamic-segment', () => {
       /**
        * Test Case 4: Has @sidebar but NO page.tsx (THE KEY BUG CASE)
        * Structure: @modal/(.)test-nested/@sidebar/page.tsx (NO page.tsx at root)
-       * Expected: Should work WITHOUT explicit default.tsx (auto null default)
-       * Reason: Interception + parallel routes should inject null default
+       * Expected: Should work WITHOUT explicit default.tsx
+       * Reason: The intercepted layout only declares @sidebar, so it should not
+       * synthesize a missing children slot.
        *
        * This is the critical test! Without the fix:
        * 1. Server returns 404 (default.js calls notFound())
@@ -276,7 +277,7 @@ describe('interception-dynamic-segment', () => {
        *
        * With createRouterAct (no allowErrorStatusCodes), 404 fails the test.
        */
-      it('should navigate to /test-nested without 404 (auto null default)', async () => {
+      it('should navigate to /test-nested without a synthetic children fallback', async () => {
         const { act, browser } = await createBrowserWithRouterAct('/')
 
         await act(async () => {
@@ -288,6 +289,23 @@ describe('interception-dynamic-segment', () => {
           const modalContent = await browser.elementByCss('#modal').text()
           expect(modalContent).toContain('Intercepted test-nested sidebar')
         })
+
+        const interceptedLayoutSlots = await browser.eval(`(() => {
+          const root = window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE?.tree
+
+          function findSidebarOwner(node) {
+            if (!node) return null
+            if ('sidebar' in node[1]) return Object.keys(node[1]).sort()
+            for (const child of Object.values(node[1])) {
+              const result = findSidebarOwner(child)
+              if (result) return result
+            }
+            return null
+          }
+
+          return findSidebarOwner(root?.[1]?.modal)
+        })()`)
+        expect(interceptedLayoutSlots).toEqual(['sidebar'])
 
         await retry(async () => {
           // Children slot should still show original page (/)
