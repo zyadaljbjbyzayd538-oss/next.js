@@ -429,6 +429,112 @@ describe('App Shell prefetching', () => {
     )
   })
 
+  describe('navigation()', () => {
+    it('excludes navigation() from a static App Shell', async () => {
+      let page: Playwright.Page
+      const browser = await next.browser('/', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+
+      // Reveal the LinkAccordion for /static-navigation/1. This caches the App Shell
+      // for the route. The page renders a component that uses navigation(),
+      // which should be excluded from the shell.
+      await act(async () => {
+        await browser
+          .elementByCss('input[data-link-accordion="/static-navigation/1"]')
+          .click()
+      }, [{ includes: 'App shell for navigation', kind: 'static' }])
+
+      await act(async () => {
+        // Click the link to /static-navigation/2. This link is rendered with
+        // prefetch={false}, so it was never prefetched. The cached App Shell
+        // should render immediately, before any navigation response arrives.
+        await browser.elementByCss('a[href="/static-navigation/2"]').click()
+        await new Promise((resolve) => setTimeout(resolve, 10_000))
+
+        // While the navigation response is blocked (we're still in the `act`
+        // block), the cached App Shell should already be visible.
+        expect(await browser.elementById('shell').text()).toEqual(
+          'App shell for navigation'
+        )
+        // The navigation-gated content is NOT part of the App Shell, only its fallback.
+        expect(await browser.locator('#navigation-content').count()).toBe(0)
+        expect(await browser.elementByCss('#navigation-loading').text()).toBe(
+          'Loading navigation...'
+        )
+      })
+
+      // After the outer act unblocks the navigation, the navigation-gated
+      // content streams in with the navigation response, along with the
+      // dynamic content.
+      expect(await browser.elementById('navigation-content').text()).toEqual(
+        'Navigation content'
+      )
+      expect(await browser.elementById('dynamic-content').text()).toEqual(
+        'Post body for 2'
+      )
+    })
+  })
+
+  it('excludes navigation() from a runtime App Shell', async () => {
+    let page: Playwright.Page
+    const browser = await next.browser('/', {
+      beforePageLoad(p: Playwright.Page) {
+        page = p
+      },
+    })
+    const act = createRouterAct(page, { includeAppShellRequests: true })
+
+    // Reveal the LinkAccordion for /runtime-navigation/1. This caches the App Shell
+    // for the route. The page renders a component that uses navigation(),
+    // which should be excluded from the shell.
+    await act(async () => {
+      await browser
+        .elementByCss('input[data-link-accordion="/runtime-navigation/1"]')
+        .click()
+    }, [
+      // Two runtime responses carry the shell text, in order: the Shell
+      // phase's runtime App Shell request, then the Speculative phase's
+      // batched per-link runtime prefetch. The route reads request data,
+      // so its static-attempt hint is unset and the prefetch deopts to
+      // runtime requests — the runtime-completeness contract of Partial
+      // Prefetching routes.
+      { includes: 'App shell for navigation', kind: 'runtime' },
+      { includes: 'App shell for navigation', kind: 'runtime' },
+    ])
+
+    await act(async () => {
+      // Click the link to /runtime-navigation/2. This link is rendered with
+      // prefetch={false}, so it was never prefetched. The cached App Shell
+      // should render immediately, before any navigation response arrives.
+      await browser.elementByCss('a[href="/runtime-navigation/2"]').click()
+
+      // While the navigation response is blocked (we're still in the `act`
+      // block), the cached App Shell should already be visible.
+      expect(await browser.elementById('shell').text()).toEqual(
+        'App shell for navigation'
+      )
+      // The navigation-gated content is NOT part of the App Shell, only its fallback.
+      expect(await browser.locator('#navigation-content').count()).toBe(0)
+      expect(await browser.elementByCss('#navigation-loading').text()).toBe(
+        'Loading navigation...'
+      )
+    })
+
+    // After the outer act unblocks the navigation, the navigation-gated
+    // content streams in with the navigation response, along with the
+    // dynamic content.
+    expect(await browser.elementById('navigation-content').text()).toEqual(
+      'Navigation content'
+    )
+    expect(await browser.elementById('dynamic-content').text()).toEqual(
+      'Post body for 2'
+    )
+  })
+
   describe('root params', () => {
     it('includes root params in a runtime App Shell', async () => {
       let page: Playwright.Page
